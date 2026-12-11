@@ -54,6 +54,10 @@ def failure(exc):
         return "auth", "rejected the sign-in or API key"
     if status == 404:
         return "other", "model not found"
+    if "token limit" in low:
+        return "other", "ran out of room for its answer (output token limit)"
+    if "blocked" in low:
+        return "other", "blocked or did not finish its answer"
     return "other", "failed"
 
 
@@ -227,13 +231,19 @@ def infer(settings, system, prompt):
                         json={
                             "systemInstruction": {"parts": [{"text": system}]},
                             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                            "generationConfig": {"maxOutputTokens": 4096},
+                            # No maxOutputTokens: thinking models (Gemini 2.5+) spend their hidden
+                            # reasoning from the same budget, so a 4096 cap cut the notes off
+                            # mid-answer (finishReason MAX_TOKENS) and fell back to the next model.
                         },
                     )
                 )
                 candidates = b.get("candidates", [])
-                if not candidates or candidates[0].get("finishReason") != "STOP":
-                    raise ProviderError("Provider response was blocked or incomplete")
+                finish = candidates[0].get("finishReason") if candidates else None
+                if finish == "MAX_TOKENS":
+                    raise ProviderError("Provider output reached its token limit")
+                if finish != "STOP":
+                    why = finish or (b.get("promptFeedback") or {}).get("blockReason") or "no answer"
+                    raise ProviderError(f"Provider response was blocked or incomplete ({str(why)[:60]})")
                 text = "".join(
                     x.get("text", "")
                     for x in candidates[0].get("content", {}).get("parts", [])
@@ -254,6 +264,8 @@ def infer(settings, system, prompt):
                     )
                 )
                 choice = b.get("choices", [{}])[0]
+                if choice.get("finish_reason") == "length":
+                    raise ProviderError("Provider output reached its token limit")
                 if choice.get("finish_reason") != "stop":
                     raise ProviderError("Provider response was incomplete")
                 text = choice.get("message", {}).get("content", "")
