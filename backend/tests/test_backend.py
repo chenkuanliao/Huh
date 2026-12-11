@@ -574,6 +574,29 @@ def test_provider_interrupted_stream_is_failure(client, monkeypatch):
         providers.infer({"provider": "chatgpt", "model": "test"}, "system", "prompt")
 
 
+def test_google_thinking_models_are_not_capped_and_token_limit_is_named(client, monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(providers, "config", lambda s: ("google", "https://g.test", {}))
+    sent, finish = [], ["MAX_TOKENS"]
+
+    def reply(r):
+        sent.append(json.loads(r.content))
+        part = {"content": {"parts": [{"text": "notes"}]}, "finishReason": finish[0]}
+        return httpx.Response(200, json={"candidates": [part]})
+
+    original = httpx.Client
+    monkeypatch.setattr(
+        providers.httpx, "Client", lambda **kw: original(transport=httpx.MockTransport(reply), **kw)
+    )
+    with pytest.raises(providers.ProviderError, match="token limit"):
+        providers.infer({"provider": "google", "model": "g"}, "system", "prompt")
+    # Hidden reasoning shares the output budget, so no cap is sent.
+    assert "maxOutputTokens" not in json.dumps(sent[0])
+    finish[0] = "STOP"
+    assert providers.infer({"provider": "google", "model": "g"}, "system", "prompt") == "notes"
+
+
 def test_jwks_signature_nonce_issuer_audience(client, monkeypatch):
     import jwt
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -1269,6 +1292,8 @@ def test_provider_failure_kinds():
     assert kind(providers.ProviderError("Provider response failed — usage limit reached")) == "usage"
     assert kind(providers.ProviderError("x", 401)) == "auth"
     assert kind(providers.ProviderError("Provider transport or response format error")) == "other"
+    assert "token limit" in providers.failure(providers.ProviderError("Provider output reached its token limit"))[1]
+    assert "blocked" in providers.failure(providers.ProviderError("Provider response was blocked or incomplete (SAFETY)"))[1]
 
 
 def test_ai_notices_endpoint(client):

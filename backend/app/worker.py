@@ -521,7 +521,7 @@ class AIChain:
                 if kind != "skipped":
                     nxt = self._next_usable()
                     self._notice(entry, reason, nxt)
-                    log.info("AI fallback: %s %s", entry["provider"], reason)
+                    log.info("AI fallback: %s %s (%s)", entry["provider"], reason, exc)
                 continue
             self.used = entry
             self.steps[key] = {"text": text, **entry}
